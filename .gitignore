@@ -1,0 +1,22 @@
+# dependencies
+node_modules/
+.packages/
+.yarn/
+
+# build output
+dist/
+build/
+*.tsbuildinfo
+
+# env / secrets — NEVER commit
+.env
+.env.*
+!.env.example
+
+# logs
+*.log
+npm-debug.log*
+
+# os
+.DS_Store
+Thumbs.db
