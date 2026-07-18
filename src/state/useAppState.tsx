@@ -12,7 +12,7 @@ import { computeGameXP, levelForXP } from '../lib/xp';
 import { applyAttributeIncrement, computeOverall } from '../lib/attributes';
 import { checkNextTierPurchase } from '../lib/badges';
 import { evaluateAchievements } from '../lib/achievements';
-import { loadStore, saveStore } from '../lib/storage';
+import { loadStore, saveStore, downloadPlayer } from '../lib/storage';
 import { createProfile as createProfileFn, uuid } from '../lib/newProfile';
 
 function mergeUnlocked(existing: string[], adds: string[]): string[] {
@@ -181,6 +181,8 @@ export interface AppStateApi {
   removeAward: (awardId: string) => void;
   setAttributeValue: (attrId: string, value: number) => void;
   setBadgeTier: (badgeId: string, tier: BadgeTier) => void;
+  exportPlayer: (id: string) => void;
+  importPlayer: (state: AppState) => { importedName: string };
 }
 
 const Ctx = createContext<AppStateApi | null>(null);
@@ -392,6 +394,35 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       commit(nextStore);
     }
 
+    function exportPlayer(id: string) {
+      const target = storeRef.current.profiles[id];
+      if (!target) return;
+      downloadPlayer(target);
+    }
+
+    function importPlayer(state: AppState): { importedName: string } {
+      const existing = storeRef.current.profiles[state.profile.id];
+      let imported: AppState = state;
+      if (existing) {
+        const newId = uuid();
+        imported = {
+          ...state,
+          profile: {
+            ...state.profile,
+            id: newId,
+            name: state.profile.name + ' (imported)',
+          },
+        };
+      }
+      const key = imported.profile.id;
+      const nextStore: ProfilesStore = {
+        ...storeRef.current,
+        profiles: { ...storeRef.current.profiles, [key]: imported },
+      };
+      commit(nextStore);
+      return { importedName: imported.profile.name };
+    }
+
     return {
       store: storeRef.current,
       activeState: current,
@@ -408,6 +439,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       removeAward,
       setAttributeValue,
       setBadgeTier,
+      exportPlayer,
+      importPlayer,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store]);
