@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ProfilesStore, OnboardingInput } from '../types/store';
 import type { AppState, PlayerProfile } from '../types/profile';
 import type { GameStats, GameLog, CareerStats } from '../types/game';
@@ -13,6 +13,9 @@ import { applyAttributeIncrement, computeOverall } from '../lib/attributes';
 import { checkNextTierPurchase } from '../lib/badges';
 import { evaluateAchievements } from '../lib/achievements';
 import { loadStore, saveStore, downloadPlayer } from '../lib/storage';
+import { fetchRemoteStore, pushRemoteStore } from '../lib/remoteStore';
+import { supabase } from '../lib/supabase';
+import { useAuth } from './useAuth';
 import { createProfile as createProfileFn, uuid } from '../lib/newProfile';
 
 function mergeUnlocked(existing: string[], adds: string[]): string[] {
@@ -165,11 +168,15 @@ export interface PurchaseBadgeResult {
   reason?: 'maxed' | 'stat-gate-not-met' | 'insufficient-xp';
 }
 
+export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error';
+
 export interface AppStateApi {
   store: ProfilesStore;
   activeState: AppState | null;
   activeProfileId: string | null;
   profileList: { id: string; name: string; position: string; overall: number }[];
+  syncStatus: SyncStatus;
+  signInComplete: boolean;            // true once the one-time reconcile has run for the current session
   createProfile: (input: OnboardingInput) => AppState;
   switchProfile: (id: string) => void;
   logGame: (stats: GameStats, season?: string, opponent?: string, overrideMultiplier?: number) => LogGameResult;
@@ -188,13 +195,149 @@ export interface AppStateApi {
 const Ctx = createContext<AppStateApi | null>(null);
 
 export function AppStateProvider({ children }: { children: ReactNode }) {
+  const { session } = useAuth();
+  const userId = session?.user?.id ?? null;
+
   const [store, setStore] = useState<ProfilesStore>(() => loadStore());
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('offline');
+  const [signInComplete, setSignInComplete] = useState(false);
   const storeRef = useRef(store);
+
+  // Guards so the reconcile runs once per sign-in, and writes during reconcile
+  // don't themselves trigger a push.
+  const reconciledForUserId = useRef<string | null>(null);
+  const isReconciling = useRef(false);
+  const pushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPushedUpdatedAt = useRef<string | null>(null);
+
+  // Debounced remote push — last-write-wins on the whole store, keyed by updatedAt.
+  const schedulePush = useCallback(
+    (nextStore: ProfilesStore) => {
+      if (!userId) return;
+      if (isReconciling.current) return;
+      const ts = nextStore.updatedAt;
+      if (!ts) return;
+      if (pushTimer.current) clearTimeout(pushTimer.current);
+      setSyncStatus('syncing');
+      pushTimer.current = setTimeout(async () => {
+        pushTimer.current = null;
+        // Use the freshest store the reconciler/commits left behind.
+        const current = storeRef.current;
+        const stamp = current.updatedAt ?? ts;
+        if (lastPushedUpdatedAt.current === stamp) {
+          setSyncStatus('synced');
+          return;
+        }
+        try {
+          await pushRemoteStore(userId, current, stamp);
+          lastPushedUpdatedAt.current = stamp;
+          setSyncStatus('synced');
+        } catch (err) {
+          console.error('[sync] push failed', err);
+          setSyncStatus('error');
+        }
+      }, 1000);
+    },
+    [userId]
+  );
+
+  // One-time reconcile on sign-in: first-login migration of local data, or
+  // last-write-wins adoption of the newer side.
+  useEffect(() => {
+    if (!userId) {
+      reconciledForUserId.current = null;
+      setSignInComplete(false);
+      setSyncStatus('offline');
+      return;
+    }
+    if (reconciledForUserId.current === userId) return;
+    reconciledForUserId.current = userId;
+    isReconciling.current = true;
+
+    (async () => {
+      setSyncStatus('syncing');
+      try {
+        const remote = await fetchRemoteStore(userId);
+        const local = storeRef.current;
+        const localHasProfiles = Object.keys(local.profiles).length > 0;
+
+        if (!remote) {
+          // Fresh account — push local up if there's anything to migrate.
+          if (localHasProfiles) {
+            await pushRemoteStore(userId, local, local.updatedAt ?? new Date().toISOString());
+            lastPushedUpdatedAt.current = local.updatedAt ?? null;
+          }
+          setSyncStatus(localHasProfiles ? 'synced' : 'offline');
+        } else {
+          // Last-write-wins by timestamp. Note: the plan calls for a one-time
+          // "keep this device's data?" confirm when remote is non-empty and local
+          // has unsynced data — handled in App.tsx before sign-in proceeds, so
+          // here we just adopt the newer side.
+          const localTs = local.updatedAt ?? new Date(0).toISOString();
+          const remoteNewer = remote.updatedAt >= localTs;
+          const winner = remoteNewer ? remote.store : local;
+          const winnerTs = remoteNewer ? remote.updatedAt : localTs;
+          storeRef.current = winner;
+          setStore(winner);
+          saveStore(winner);
+          lastPushedUpdatedAt.current = winnerTs;
+          // If local won (was newer), push it up so the remote catches up.
+          if (!remoteNewer && localHasProfiles) {
+            await pushRemoteStore(userId, local, localTs);
+            lastPushedUpdatedAt.current = localTs;
+          }
+          setSyncStatus('synced');
+        }
+      } catch (err) {
+        console.error('[sync] reconcile failed', err);
+        setSyncStatus('error');
+      } finally {
+        isReconciling.current = false;
+        setSignInComplete(true);
+      }
+    })();
+  }, [userId]);
+
+  // Realtime pull: when another device updates this user's row, adopt it if newer.
+  useEffect(() => {
+    if (!userId) return;
+    const channel = supabase
+      .channel(`player_saves:user:${userId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'player_saves', filter: `user_id=eq.${userId}` },
+        async (payload) => {
+          if (isReconciling.current) return;
+          const row = payload.new as { data: unknown; updated_at: string } | null;
+          if (!row) return;
+          try {
+            const parsed = (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) as ProfilesStore;
+            if (parsed.schemaVersion !== 1) return;
+            const remoteTs = row.updated_at;
+            const localTs = storeRef.current.updatedAt ?? new Date(0).toISOString();
+            if (remoteTs > localTs) {
+              storeRef.current = parsed;
+              setStore(parsed);
+              saveStore(parsed);
+              lastPushedUpdatedAt.current = remoteTs;
+              setSyncStatus('synced');
+            }
+          } catch (err) {
+            console.error('[sync] realtime adopt failed', err);
+          }
+        }
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [userId]);
 
   function commit(nextStore: ProfilesStore) {
     storeRef.current = nextStore;
     setStore(nextStore);
     saveStore(nextStore);
+    schedulePush(nextStore);
   }
 
   const api = useMemo<AppStateApi>(() => {
@@ -205,7 +348,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       id: st.profile.id,
       name: st.profile.name,
       position: st.profile.position,
-      overall: computeOverall(st.profile.attributes),
+      overall: computeOverall(st.profile.attributes, st.profile.position),
     }));
 
     function createProfile(input: OnboardingInput): AppState {
@@ -257,8 +400,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       const { profile: incremented, cost, newValue, changed } = applyAttributeIncrement(st.profile, attrId);
       if (!changed) return { success: false, unlocked: [] };
 
-      const prevOverall = computeOverall(st.profile.attributes);
-      const newOverall = computeOverall(incremented.attributes);
+      const prevOverall = computeOverall(st.profile.attributes, st.profile.position);
+      const newOverall = computeOverall(incremented.attributes, st.profile.position);
       const ov = checkOverallAchievements(prevOverall, newOverall, st.profile.achievementsUnlocked);
       const finalProfile = ov.bonusXp > 0 ? applyXpGain(incremented, ov.bonusXp, ov.unlocked) : incremented;
       const nextState: AppState = { ...st, profile: finalProfile };
@@ -428,6 +571,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       activeState: current,
       activeProfileId: activeId,
       profileList,
+      syncStatus,
+      signInComplete,
       createProfile,
       switchProfile,
       logGame,
@@ -443,7 +588,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       importPlayer,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store]);
+  }, [store, schedulePush, syncStatus, signInComplete]);
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
 }

@@ -1,0 +1,10 @@
+I'll start by reading the plan and understanding the existing codebase.
+Let me read the remaining key files.
+Now let me check `uuid` from newProfile and the ProfileSwitcher component.
+I have enough understanding. Let me implement. First, add helpers to `storage.ts` (validation + serialize), then the actions in `useAppState.tsx`, then UI in `ProfileSwitcher.tsx`.
+
+Let me add the validation/serialize helper to storage.ts:
+Now add the `exportPlayer` and `importPlayer` actions to `useAppState.tsx`. First update imports and the `AppStateApi` interface:
+Now add the action implementations before the `return {` in the useMemo:
+Now update `ProfileSwitcher.tsx` to add Export/Import buttons and the hidden file input:
+Now run the build:

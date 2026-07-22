@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { OnboardingInput } from '../../types/store';
 import { ATTRIBUTE_DEFS } from '../../data/attributes';
 import { NBA_TEAMS } from '../../data/teams';
+import { POSITIONS } from '../../types/player';
 import { IdentityStep } from './IdentityStep';
 import { StartingAttributesStep } from './StartingAttributesStep';
 import { ReviewStep } from './ReviewStep';
@@ -20,8 +21,6 @@ export interface OnboardingForm {
   currentTeam: string;
   startingAttributes: Record<string, number>;
 }
-
-const POSITIONS = ['PG', 'SG', 'SF', 'PF', 'C'];
 
 export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const { createProfile } = useAppState();

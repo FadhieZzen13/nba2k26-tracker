@@ -1,5 +1,7 @@
 import type { PlayerProfile } from '../types/profile';
+import type { Position } from '../types/player';
 import { ATTR_MIN, ATTR_MAX } from '../types/player';
+import { POSITION_ATTRIBUTE_WEIGHTS, BASE_WEIGHT } from '../data/positionWeights';
 import { levelForXP } from './xp';
 
 const COST_BASE = 8;
@@ -15,12 +17,29 @@ export function costForRange(from: number, to: number): number {
   return total;
 }
 
-// Overall = round(mean of all attributes). Documented approximation, not 2K's real formula.
-export function computeOverall(attributes: Record<string, number>): number {
-  const values = Object.values(attributes);
-  if (values.length === 0) return ATTR_MIN;
-  const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  return Math.round(mean);
+// Overall = position-weighted mean of attributes when a position is supplied, otherwise
+// the plain mean. Weights are relative and normalized at compute time so Overall stays in
+// the 25–99 range (a maxed sheet is always 99, a min sheet is always 25). Documented
+// approximation, not 2K's real formula.
+export function computeOverall(attributes: Record<string, number>, position?: string): number {
+  const entries = Object.entries(attributes);
+  if (entries.length === 0) return ATTR_MIN;
+
+  const weightMap = position ? POSITION_ATTRIBUTE_WEIGHTS[position as Position] : undefined;
+  if (!weightMap) {
+    const mean = entries.reduce((a, [, v]) => a + v, 0) / entries.length;
+    return Math.round(mean);
+  }
+
+  let weightedSum = 0;
+  let weightSum = 0;
+  for (const [id, value] of entries) {
+    const w = weightMap[id] ?? BASE_WEIGHT;
+    weightedSum += w * value;
+    weightSum += w;
+  }
+  if (weightSum === 0) return ATTR_MIN;
+  return Math.round(weightedSum / weightSum);
 }
 
 export function canIncrement(currentValue: number, xpAvailable: number): boolean {

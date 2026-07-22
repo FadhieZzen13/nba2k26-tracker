@@ -1,3 +1,7 @@
+export type Position = 'PG' | 'SG' | 'SF' | 'PF' | 'C';
+
+export const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+
 export type AttributeCategory =
   | 'Finishing' | 'Shooting' | 'Playmaking' | 'Defense' | 'Athleticism';
 

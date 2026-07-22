@@ -3,7 +3,7 @@ import { computeOverall } from '../../lib/attributes';
 import { levelForXP } from '../../lib/xp';
 
 export function OverallCard({ profile }: { profile: PlayerProfile }) {
-  const overall = computeOverall(profile.attributes);
+  const overall = computeOverall(profile.attributes, profile.position);
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div className="rounded-lg border border-slate-700 bg-slate-800/60 p-4">

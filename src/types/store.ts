@@ -5,6 +5,7 @@ export interface ProfilesStore {
   schemaVersion: 1;
   activeProfileId: string | null;
   profiles: Record<string, AppState>;   // keyed by PlayerProfile.id
+  updatedAt?: string;                    // ISO timestamp — last write; drives last-write-wins sync
 }
 
 // Input shape collected by the onboarding wizard before a PlayerProfile is created

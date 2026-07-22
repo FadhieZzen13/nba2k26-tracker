@@ -82,23 +82,32 @@ function migrateAppState(state: AppState): AppState {
   };
 }
 
+function emptyStore(): ProfilesStore {
+  return { schemaVersion: 1, activeProfileId: null, profiles: {}, updatedAt: new Date(0).toISOString() };
+}
+
 export function loadStore(): ProfilesStore {
   const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) return { schemaVersion: 1, activeProfileId: null, profiles: {} };
+  if (!raw) return emptyStore();
   try {
     const parsed = JSON.parse(raw) as ProfilesStore;
     if (parsed.schemaVersion !== 1 || typeof parsed.profiles !== 'object') {
-      return { schemaVersion: 1, activeProfileId: null, profiles: {} };
+      return emptyStore();
     }
     const profiles = Object.fromEntries(
       Object.entries(parsed.profiles).map(([id, state]) => [id, migrateAppState(state)])
     );
-    return { ...parsed, profiles };
+    // Legacy blobs predate updatedAt; default to epoch so any remote write wins.
+    return { ...parsed, profiles, updatedAt: parsed.updatedAt ?? new Date(0).toISOString() };
   } catch {
-    return { schemaVersion: 1, activeProfileId: null, profiles: {} };
+    return emptyStore();
   }
 }
 
 export function saveStore(store: ProfilesStore): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  const stamped: ProfilesStore = { ...store, updatedAt: new Date().toISOString() };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(stamped));
+  // Reflect the stamped timestamp on the in-memory object too, so callers handing
+  // the same object to remote push use a consistent updatedAt.
+  store.updatedAt = stamped.updatedAt;
 }
